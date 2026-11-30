@@ -83,6 +83,18 @@ Ds <- derived_input(scale(D200, ls$loc, ls$scale), "ddc_center0_input")
 run_ddc("ddc_center0", Ds, list(tolProbCell = 0.9, standType = "wrap", center = rep(0, ncol(D))))
 run_ddc("ddc_neighbors", read_data("ddc_neighbors"), list(nbngbrs = 4), n_fit = 80)
 
+# with checkDataSet: a column whose MAD is 0 (more than half of its values equal) is left out
+for (case in c("point_mass_045", "point_mass_055")) {
+  out <- DDC(read_data(case), list(silent = TRUE))
+  name <- paste0("ddc_", case)
+  write_out(data.frame(column = out$colInAnalysis), paste0(name, "_columns"))
+  write_out(cellmask(out$indcells, out$remX), paste0(name, "_flags"))
+  write_out(out$stdResid, paste0(name, "_residuals"))
+  write_out(out$Ximp, paste0(name, "_imputed"))
+  write_out(data.frame(row = seq_len(nrow(out$remX)) %in% out$indrows + 0L),
+            paste0(name, "_rows"))
+}
+
 ## DDCWcov and cellMCD ---------------------------------------------------------
 
 M <- read_data("cellmcd")

@@ -323,3 +323,13 @@ def test_deltas_and_predictions_match_direct_computation():
             mean, var = _conditional(sigma, mu, X0[i], given, j)
             np.testing.assert_allclose(predictions[i, j], mean, rtol=1e-10, atol=1e-12)
             np.testing.assert_allclose(variances[i, j], var, rtol=1e-10)
+
+
+def test_zero_mad_column_raises_a_clear_error():
+    # given: column 1 has more than half of its values equal to 0
+    rng = np.random.default_rng(2)
+    X = rng.normal(size=(200, 3))
+    X[rng.random(200) < 0.6, 1] = 0.0
+    # then
+    with pytest.raises(ValueError, match=r"indices \[1\] have an \(almost\) zero median"):
+        CellMCD().fit(X)

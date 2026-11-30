@@ -123,7 +123,12 @@ class CellMCD(RobustCovariance):
         # Step 0: robustly standardize the data (around 0 with a fixed center)
         mads = median_abs_deviation(X, nan_policy="omit", axis=0)
         if np.min(mads) < 1e-8:
-            raise ValueError("At least one variable has an almost zero median absolute deviation.")
+            raise ValueError(
+                f"The columns with (0-based) indices {np.flatnonzero(mads < 1e-8).tolist()} have "
+                "an (almost) zero median absolute deviation: more than half of their values are "
+                "equal. CellMCD needs a positive robust scale in every column; leave these "
+                "columns out (DDC does so automatically)."
+            )
         scaler = RobustScaler(scale_estimator=OneStepWrapping(center=not self.fixed_center))
         scaler.fit(X, ignore_nan=True)
         X_scaled = scaler.transform(X)

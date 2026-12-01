@@ -62,19 +62,6 @@ def contaminated(n: int, p: int, seed: int, missing: float = 0.03) -> np.ndarray
     return X
 
 
-def regression(n: int, seed: int) -> np.ndarray:
-    """Linear regression data (y last) with cellwise outliers and missing values in the
-    predictors and outliers in the response."""
-    rng = np.random.default_rng(seed)
-    X = correlated(n, 4, seed, rho=0.5) * np.array([1.0, 2.0, 0.5, 1.5]) + np.array([5, 0, -2, 1])
-    y = 1.0 + X @ np.array([2.0, -1.0, 0.5, 1.0]) + rng.normal(size=n)
-    cells = rng.random(X.shape) < 0.04
-    X[cells] += rng.choice([-6.0, 6.0], cells.sum()) * X.std(axis=0)[np.nonzero(cells)[1]]
-    y[: n // 25] += 10.0
-    X[rng.random(X.shape) < 0.03] = np.nan
-    return np.column_stack([X, y])
-
-
 def point_mass(seed: int = 0, n: int = 1000) -> list[np.ndarray]:
     """A count column with many zeros (a point mass at 0) and two correlated normal columns,
     for shares of zeros 0.45 and 0.55 (as in the reproducer of CellwiseDDML request 11). With
@@ -86,6 +73,19 @@ def point_mass(seed: int = 0, n: int = 1000) -> list[np.ndarray]:
         b = rng.normal(size=n)
         data.append(np.column_stack([x, b, b + 0.3 * rng.normal(size=n)]))
     return data
+
+
+def regression(n: int, seed: int) -> np.ndarray:
+    """Linear regression data (y last) with cellwise outliers and missing values in the
+    predictors and outliers in the response."""
+    rng = np.random.default_rng(seed)
+    X = correlated(n, 4, seed, rho=0.5) * np.array([1.0, 2.0, 0.5, 1.5]) + np.array([5, 0, -2, 1])
+    y = 1.0 + X @ np.array([2.0, -1.0, 0.5, 1.0]) + rng.normal(size=n)
+    cells = rng.random(X.shape) < 0.04
+    X[cells] += rng.choice([-6.0, 6.0], cells.sum()) * X.std(axis=0)[np.nonzero(cells)[1]]
+    y[: n // 25] += 10.0
+    X[rng.random(X.shape) < 0.03] = np.nan
+    return np.column_stack([X, y])
 
 
 def main():

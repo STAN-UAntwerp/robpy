@@ -75,6 +75,21 @@ def regression(n: int, seed: int) -> np.ndarray:
     return np.column_stack([X, y])
 
 
+def low_rank(n: int, p: int, k: int, seed: int) -> np.ndarray:
+    """Data near a k-dimensional subspace, with columns on different scales, cellwise
+    outliers, outlying rows and missing values (for MacroPCA)."""
+    rng = np.random.default_rng(seed)
+    scores = rng.normal(size=(n, k)) * np.linspace(3.0, 1.5, k)
+    X = 10.0 + scores @ rng.normal(size=(k, p)) + 0.5 * rng.normal(size=(n, p))
+    X *= rng.uniform(0.5, 3.0, size=p)
+    sd = X.std(axis=0)
+    cells = rng.random(X.shape) < 0.04
+    X[cells] += rng.choice([-8.0, 8.0], cells.sum()) * sd[np.nonzero(cells)[1]]
+    X[: n // 25] += 4.0 * rng.normal(size=(n // 25, p)) * sd  # rows off the subspace
+    X[rng.random(X.shape) < 0.03] = np.nan
+    return X
+
+
 def multivariate_regression(n: int, seed: int) -> np.ndarray:
     """Multivariate regression data (8 predictors from 2 factors, then 3 responses) with
     cellwise outliers and missing values."""
@@ -103,6 +118,7 @@ def main():
     _write("cell_lts_new", regression(100, seed=15))
     _write("cell_mr", multivariate_regression(100, seed=16))
     _write("cell_mr_new", multivariate_regression(30, seed=17))
+    _write("macropca", low_rank(250, 10, 3, seed=18))
 
 
 if __name__ == "__main__":

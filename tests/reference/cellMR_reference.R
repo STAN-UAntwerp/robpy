@@ -48,8 +48,17 @@ write_out(pca$U, "cellpca_U"); write_out(pca$V, "cellpca_V"); write_out(pca$mu, 
 write_out(pca$eigenvalues, "cellpca_eigenvalues"); write_out(pca$weights_c, "cellpca_wc")
 write_out(pca$weights_r, "cellpca_wr"); write_out(pca$Ximp, "cellpca_Ximp")
 write_out(pca$rowres_std, "cellpca_rowres"); write_mcd(pca$mod_mcd, "cellpca_mcd")
+# cellPCA_predict starts from the MacroPCA scores of the new rows, which are coordinates for
+# the MacroPCA loadings, and combines them with the final loadings. When these differ in sign or
+# rotation (the final axes come from the MCD of the scores), the iterations start far from the
+# fit and can end with all cells downweighted. robpy starts from the projection of the MacroPCA
+# imputation of the new rows on the fitted subspace instead, given here as U0.
+aligned_start <- function(Xnew, fit) {
+  imputed <- MacroPCApredict(Xnew, fit$mod_macropca)$Fullimp$Xfi
+  (imputed - matrix(fit$mu, nrow(Xnew), ncol(Xnew), byrow = TRUE)) %*% fit$V
+}
 Znew <- scale(Dnew, center = FALSE, scale = scaleZ)
-new <- cellPCA_predict(Znew, pca, trace = FALSE)
+new <- cellPCA_predict(Znew, pca, trace = FALSE, U0 = aligned_start(Znew, pca))
 write_out(new$U, "cellpca_new_U"); write_out(new$Ximp, "cellpca_new_Ximp")
 
 ## cellMR with imputation model for X
@@ -60,6 +69,8 @@ write_out(mr$Ximp, "cellmr_Ximp"); write_out(mr$Yhat, "cellmr_Yhat")
 write_out(mr$S_x_reg, "cellmr_S_x")
 write_mcd(mr$mod_cellCov$mod_cellPCA$mod_mcd, "cellmr_mcd_joint")
 write_mcd(mr$mod_cellPCA_X$mod_mcd, "cellmr_mcd_X")
-pX <- cellPCA_predict(scale(Dnew[, 1:8], center = FALSE, scale = mr$scaleXfit * 0 + apply(X, 2,
-  function(x) scale_tanh_new(na.omit(x) - median(x, na.rm = TRUE)))), mr$mod_cellPCA_X, trace = FALSE)
+Xnew_std <- scale(Dnew[, 1:8], center = FALSE, scale = mr$scaleXfit * 0 + apply(X, 2,
+  function(x) scale_tanh_new(na.omit(x) - median(x, na.rm = TRUE))))
+pX <- cellPCA_predict(Xnew_std, mr$mod_cellPCA_X, trace = FALSE,
+                      U0 = aligned_start(Xnew_std, mr$mod_cellPCA_X))
 write_out(pX$Ximp, "cellmr_new_Ximp_std")

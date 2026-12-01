@@ -6,7 +6,12 @@ import numpy as np
 import pandas as pd
 
 from robpy.covariance.base import RobustCovariance
-from robpy.pca.cellpca import CellPCA, rho2_parameters, rho_tanh, scale_tanh
+from robpy.pca.cellpca import (
+    CellPCA,
+    cellpca_objective,
+    rho2_parameters,
+    scale_tanh,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,21 +37,6 @@ def _error_covariance_elementwise(X, X_fit, W):
 def shrink_covariance(S: np.ndarray, delta: float) -> np.ndarray:
     """Shrink the off-diagonal elements of S by the factor 1 - delta (``cov_ridge``)."""
     return (1 - delta) * S + delta * np.diag(np.diag(S))
-
-
-def cellpca_objective(X: np.ndarray, X_fit: np.ndarray, b_1: float = 1.5, par=None) -> float:
-    """Objective of cellPCA for a fit X_fit of X, with scales computed from the residuals
-    (``get_obj``)."""
-    n, p = X.shape
-    par = rho2_parameters(p) if par is None else par
-    M = (~np.isnan(X)).astype(float)
-    R = X - X_fit
-    scale_1 = np.array([scale_tanh(R[:, j]) for j in range(p)])
-    rho = rho_tanh(R / scale_1, b=b_1) * scale_1**2 * M
-    m = M.sum(axis=1)
-    rowti = np.sqrt(np.nansum(rho, axis=1) / m)
-    scale_2 = scale_tanh(rowti)
-    return float(scale_2**2 * np.sum(rho_tanh(rowti / scale_2, 1.5, *par) * m) / M.sum())
 
 
 def random_scree(

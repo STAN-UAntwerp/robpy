@@ -8,6 +8,7 @@ from scipy.linalg import sqrtm
 from scipy.stats import chi2, gamma, rankdata, norm
 
 from robpy.covariance.base import RobustCovariance
+from robpy.covariance.utils.robustbase_mcd import mcd_small_sample, mcd_small_sample_reweighted
 from robpy.utils.distance import mahalanobis_distance
 from robpy.utils.logging import get_logger
 from robpy.univariate.qn import Qn
@@ -284,6 +285,7 @@ class DetMCD(RobustCovariance):
         tolerance: float = 1e-8,
         correct_covariance: bool = True,
         reweighting: bool = True,
+        finite_sample_correction: bool = False,
         verbosity: int = logging.WARNING,
     ):
         """
@@ -307,11 +309,19 @@ class DetMCD(RobustCovariance):
             reweighting (bool, optional):
                 Whether to apply reweighting to the raw covariance estimate.
                 Defaults to True.
+            finite_sample_correction (bool, optional):
+                Whether to multiply the corrected raw and reweighted covariance estimates by the
+                small-sample correction factors of Pison, Van Aelst & Willems (2002), as
+                ``robustbase::covMcd`` and ``rrcov::CovMcd`` do by default
+                (``use.correction = TRUE``; the factors ``.MCDcnp2`` and ``.MCDcnp2.rew``). Only
+                applies with ``correct_covariance``. Defaults to False.
 
         References:
             - Hubert, M., Rousseeuw, P. J., & Verdonck, T. (2012). A deterministic algorithm for
               robust location and scatter. Journal of Computational and Graphical Statistics, 21(3),
               618-637.
+            - Pison, G., Van Aelst, S., & Willems, G. (2002). Small sample corrections for LTS and
+              MCD. Metrika, 55(1-2), 111-123.
 
         """
         super().__init__()
@@ -319,6 +329,7 @@ class DetMCD(RobustCovariance):
         self.tolerance = tolerance
         self.correct_covariance = correct_covariance
         self.reweighting = reweighting
+        self.finite_sample_correction = finite_sample_correction
         self.logger = get_logger("DetMCD", level=verbosity)
         self.verbosity = verbosity
 
@@ -355,11 +366,20 @@ class DetMCD(RobustCovariance):
         self.best_subset = best_subset
 
         # Step 5: post processing
+        return self._post_process(X, best_subset)
+
+    def _post_process(self, X: np.ndarray, best_subset: HSubset) -> np.ndarray:
+        """Consistency (and small-sample) corrections and reweighting of the raw estimate."""
+        n, p = X.shape
         self.location_ = best_subset.location
         scale = best_subset.scale
+        small_sample = self.correct_covariance and self.finite_sample_correction
+        alpha = self._get_h(X) / n
         if self.correct_covariance:
             self.logger.debug("Applying consistency correction to the raw covariance estimate")
             scale = self._correct_covariance(X, best_subset)
+            if small_sample:
+                scale = scale * mcd_small_sample(p, n, alpha)
         if self.reweighting:
             self.location_raw_ = self.location_
             self.scale_raw_ = scale
@@ -376,6 +396,8 @@ class DetMCD(RobustCovariance):
                     gamma.cdf((chi2.ppf(0.975, X.shape[1]) / 2), X.shape[1] / 2 + 1) / 0.975
                 )
                 scale *= factor
+                if small_sample:
+                    scale = scale * mcd_small_sample_reweighted(p, n, alpha)
 
         return scale
 

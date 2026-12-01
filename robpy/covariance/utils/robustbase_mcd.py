@@ -246,8 +246,10 @@ def _best_subset(X: np.ndarray, h: int, deterministic: bool, random_seed: int | 
     if not deterministic:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
+            # h as a fraction (rounded down to h on the full data): with n > 600 FastMCD
+            # searches in partitions of the data, where an absolute h would not fit
             estimator = FastMCD(
-                alpha=h,
+                alpha=(h + 0.5) / X.shape[0],
                 n_initial_subsets=2000,
                 n_initial_c_steps=4,
                 n_best_subsets=20,

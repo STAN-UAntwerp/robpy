@@ -1,6 +1,7 @@
 """Tests of DDC. The reference results are from cellWise 2.5.7, see
 tests/reference/cellwise_reference.R."""
 
+import warnings
 from pathlib import Path
 
 import pandas as pd
@@ -284,3 +285,94 @@ def test_ddc_min_correlation_sets_the_prediction_weights():
     assert np.all(
         (high._neighbor_weights[:, 1:] == 0) | (np.abs(high.neighbor_correlations_[:, 1:]) >= 0.7)
     )
+
+
+# ------------------------------------------------------------------ zero robust scale
+# A count column x1 with a point mass at 0 and two correlated columns x2, x3. With 45% zeros
+# its MAD is positive; with 55% zeros (more than half of the values equal) it is 0, and
+# cellWise::checkDataSet leaves the column out (CellwiseDDML request 11).
+
+
+@pytest.mark.filterwarnings("ignore:Columns")
+@pytest.mark.parametrize("case, kept", [("point_mass_045", [0, 1, 2]), ("point_mass_055", [1, 2])])
+def test_ddc_with_point_mass_matches_cellwise(case, kept):
+    X = _input(case)
+    np.testing.assert_array_equal(_reference(f"ddc_{case}_columns")[:, 0] - 1, kept)
+    ddc = DDC().fit(X)
+    _check_against_reference(
+        f"ddc_{case}",
+        ddc.cellwise_outliers_[:, kept],
+        ddc.standardized_residuals_[:, kept],
+        ddc.impute(X).iloc[:, kept],
+        ddc.row_outliers_,
+    )
+
+
+def test_ddc_keeps_column_with_point_mass_below_half():
+    X = _input("point_mass_045")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ddc = DDC().fit(X)
+    assert ddc.dropped_columns_ == []
+    # the nonzero counts look outlying against the scale of the point mass, as in cellWise
+    np.testing.assert_allclose(ddc.cellwise_outliers_.mean(axis=0), [0.202, 0.011, 0.011])
+
+
+def test_ddc_drops_column_with_zero_scale():
+    X = _input("point_mass_055")
+    with pytest.warns(
+        UserWarning, match=r"Columns \['x1'\] have a robust scale of \(almost\) zero"
+    ):
+        ddc = DDC().fit(X)
+    assert ddc.dropped_columns_ == ["x1"]
+    assert ddc.location_[0] == 0 and ddc.scale_[0] == 0
+    # the result for the other columns is that of DDC without the dropped column
+    reduced = DDC().fit(X[["x2", "x3"]])
+    np.testing.assert_array_equal(ddc.cellwise_outliers_[:, 1:], reduced.cellwise_outliers_)
+    np.testing.assert_array_equal(ddc.row_outliers_, reduced.row_outliers_)
+    np.testing.assert_allclose(ddc.row_scores_, reduced.row_scores_)
+    np.testing.assert_allclose(ddc.standardized_residuals_[:, 1:], reduced.standardized_residuals_)
+    np.testing.assert_allclose(ddc.rescaled_predictions_[:, 1:], reduced.rescaled_predictions_)
+    np.testing.assert_array_equal(ddc.neighbors_[1:, 1], [2, 1])
+    # the dropped column keeps its shape: never flagged, nan residuals and predictions
+    assert not ddc.cellwise_outliers_[:, 0].any()
+    assert np.isnan(ddc.standardized_residuals_[:, 0]).all()
+    assert np.isnan(ddc.rescaled_predictions_[:, 0]).all()
+    assert np.isnan(ddc.robust_correlation_[0, 1:]).all()
+
+
+def test_ddc_with_dropped_column_predicts_and_imputes_new_data():
+    X = _input("point_mass_055")
+    with pytest.warns(UserWarning):
+        ddc = DDC().fit(X.iloc[:800])
+    reduced = DDC().fit(X[["x2", "x3"]].iloc[:800])
+    X_new = X.iloc[800:].copy()
+    X_new.iloc[:5, 0] = np.nan
+    X_new.iloc[5:10, 1] = np.nan
+    flags = ddc.predict(X_new)
+    assert flags.shape == X_new.shape and not flags[:, 0].any()
+    np.testing.assert_array_equal(flags[:, 1:], reduced.predict(X_new[["x2", "x3"]]))
+    np.testing.assert_array_equal(
+        ddc.predict(X_new, rowwise=True), reduced.predict(X_new[["x2", "x3"]], rowwise=True)
+    )
+    imputed = ddc.impute(X_new)
+    # the dropped column is returned unchanged, missing values included
+    pd.testing.assert_series_equal(imputed["x1"], X_new["x1"])
+    pd.testing.assert_frame_equal(imputed[["x2", "x3"]], reduced.impute(X_new[["x2", "x3"]]))
+    assert not imputed[["x2", "x3"]].isna().any().any()
+
+
+def test_ddc_raises_if_all_columns_have_zero_scale():
+    rng = np.random.default_rng(4)
+    X = pd.DataFrame(rng.normal(size=(100, 3)), columns=["x0", "x1", "x2"])
+    X.iloc[:60] = 1.0
+    with pytest.raises(ValueError, match="All columns to analyze have a robust scale"):
+        DDC().fit(X)
+
+
+def test_ddc_with_fixed_center_drops_column_with_zero_scale():
+    X = _input("point_mass_055")
+    with pytest.warns(UserWarning, match="x1"):
+        ddc = DDC(center=np.array([1.0, 0.0, 0.0]), scale_estimator=OneStepWrapping()).fit(X)
+    assert ddc.dropped_columns_ == ["x1"] and ddc.location_[0] == 1.0
+    assert not ddc.cellwise_outliers_[:, 0].any()

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -12,7 +13,7 @@ import scipy.stats as stats
 from matplotlib.axes import Axes
 from scipy.special import erf
 from sklearn.base import OutlierMixin
-from scipy.stats import chi2
+from scipy.stats import chi2, median_abs_deviation
 
 from robpy.univariate import CellwiseOneStepM
 from robpy.univariate._cellwise import rho_huber25, scale_1step_m
@@ -98,9 +99,19 @@ class DDC(OutlierMixin):
         Implementation of the Detecting Deviating Cells (DDC) algorithm, following the R
         implementation ``DDC`` and ``DDCpredict`` in the package cellWise (version 2.5.7) with
         its default settings (``combinRule = "wmean"``, ``corrType = "gkwls"``,
-        ``includeSelf = TRUE``, ``fastDDC = FALSE``). The data checks of
-        ``cellWise::checkDataSet`` are not applied: discrete columns raise an error instead of
-        being removed.
+        ``includeSelf = TRUE``, ``fastDDC = FALSE``).
+
+        Of the data checks of ``cellWise::checkDataSet``, only the one on the scale is applied
+        as in cellWise: a column whose robust scale is (almost) zero (a MAD of at most 1e-12,
+        i.e. more than half of its values are equal) is left out of the analysis, with a
+        warning (see ``dropped_columns_``). Discrete columns raise an error instead of being
+        removed (see ``min_unique_values``), and columns or rows with many missing values are
+        kept.
+
+        Ties below 50% are not removed: a column with a point mass (e.g. 40% zeros, or a
+        frequent fill value) keeps a positive but small robust scale, dominated by the point
+        mass, against which many of its other values look outlying and get flagged. cellWise
+        does the same.
 
         Args:
             chi2_quantile (float, optional): Probability of the chi-squared distribution with
@@ -157,9 +168,10 @@ class DDC(OutlierMixin):
             row_scores_ (np.ndarray): Standardized row outlyingness ``Ti``; a row is flagged if
               its score is positive and exceeds the cutoff.
             rescaled_predictions_ (np.ndarray): Predicted values of all cells on the original
-              scale (``Xest``).
+              scale (``Xest``; nan in the dropped columns).
             robust_correlation_ (np.ndarray): Robust correlation matrix of the variables (nan
-              for pairs of predictor columns, which are not needed).
+              for pairs of predictor columns, which are not needed, and for the dropped
+              columns).
             slopes_ (np.ndarray): ``slopes_[j, i]`` is the robust slope used to predict column i
               from column j, nan if column j is not used for column i.
             neighbors_ (np.ndarray): For each column, the columns used to predict it (the
@@ -174,6 +186,13 @@ class DDC(OutlierMixin):
               (``scalestres``; nan for columns that are not predicted).
             predictor_mask_ (np.ndarray): Boolean array (n_features,), True for the predictor
               columns.
+            dropped_columns_ (list): Labels of the columns left out of the analysis because
+              their robust scale is (almost) zero: their MAD (or the scale of
+              ``scale_estimator``) is at most 1e-12, i.e. more than half of their values are
+              equal, as ``namesZeroScale`` in cellWise. They do not take part in the fit; their
+              cells are never flagged, their standardized residuals and predictions are nan, and
+              ``impute`` returns them unchanged, so that all outputs keep the shape of X. Their
+              ``location_`` and ``scale_`` are the median and the MAD (or the fixed center).
 
         References:
             - Rousseeuw, P. J., & Van den Bossche, W. (2018). Detecting deviating data cells.
@@ -208,8 +227,9 @@ class DDC(OutlierMixin):
         values = X.to_numpy(dtype=float)
         n, d = values.shape
 
-        # step 1: standardization
+        # step 1: standardization; columns with a zero robust scale are left out
         self._fit_scaler(values)
+        self._drop_zero_scale_columns(X.columns)
         Z = self._standardize_array(values)
         # step 2: univariate outlier detection
         U = self._univariate_outliers_array(Z)
@@ -254,7 +274,9 @@ class DDC(OutlierMixin):
 
     def _fit_scaler(self, values: np.ndarray):
         """Robust location and scale of the target columns, mean and standard deviation of the
-        predictor columns. With a fixed center, the scales are computed around it."""
+        predictor columns. With a fixed center, the scales are computed around it. Target
+        columns with a zero MAD (as in ``cellWise::checkDataSet``) get the median (or the
+        fixed center) and the MAD, and are dropped afterwards."""
         d = values.shape[1]
         self.location_, self.scale_ = np.zeros(d), np.zeros(d)
         if self.center is not None:
@@ -266,24 +288,56 @@ class DDC(OutlierMixin):
                 raise ValueError("With a fixed center, scale_estimator needs a center option.")
             estimator.center = False
         else:
-            estimator = self.scale_estimator
+            center, estimator = None, self.scale_estimator
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)  # all-nan columns
+            mads = median_abs_deviation(values, axis=0, nan_policy="omit", scale="normal")
         for i in range(d):
             x = values[:, i]
             x = x[np.isfinite(x)]
             if self.predictor_mask_[i]:
                 # predictor columns are clean and may be discrete: classical standardization
                 self.location_[i], self.scale_[i] = np.mean(x), np.std(x, ddof=1)
-            elif self.center is not None:
+            elif not mads[i] > self._prec_scale:
+                self.location_[i] = np.median(x) if center is None else center[i]
+                self.scale_[i] = mads[i]
+            elif center is not None:
                 self.location_[i] = center[i]
                 self.scale_[i] = estimator.fit(x - center[i]).scale
             else:
                 est = estimator.fit(x)
                 self.location_[i], self.scale_[i] = est.location, est.scale
 
+    def _drop_zero_scale_columns(self, columns: pd.Index):
+        """Leave out the target columns whose robust scale is at most ``_prec_scale`` (or nan),
+        as ``cellWise::checkDataSet`` with ``precScale = 1e-12``."""
+        self._dropped_mask = ~self.predictor_mask_ & ~(self.scale_ > self._prec_scale)
+        self.dropped_columns_ = list(columns[self._dropped_mask])
+        if not self._dropped_mask.any():
+            return
+        if self._dropped_mask.sum() == (~self.predictor_mask_).sum():
+            raise ValueError(
+                f"All columns to analyze have a robust scale of (almost) zero: "
+                f"{self.dropped_columns_}. More than half of the values in each of them are "
+                "equal."
+            )
+        warnings.warn(
+            f"Columns {self.dropped_columns_} have a robust scale of (almost) zero: more than "
+            "half of their values are equal. They are left out of the analysis (as in "
+            "cellWise::checkDataSet): their cells are not flagged and not imputed. See "
+            "dropped_columns_.",
+            UserWarning,
+            stacklevel=3,
+        )
+
     def _standardize_array(self, values: np.ndarray) -> np.ndarray:
+        """Standardized data; nan in the dropped columns."""
         if not hasattr(self, "location_"):
             raise ValueError("Tried to standardize but scaler not fitted yet.")
-        return (values - self.location_) / self.scale_
+        with np.errstate(divide="ignore", invalid="ignore"):
+            Z = (values - self.location_) / self.scale_
+        Z[:, self._dropped_mask] = np.nan
+        return Z
 
     def _standardize(self, X: pd.DataFrame) -> pd.DataFrame:
         """Standardized data as a DataFrame with the index and columns of X."""
@@ -307,7 +361,8 @@ class DDC(OutlierMixin):
     def _robust_correlation(self, U: np.ndarray, verbose: bool = False) -> np.ndarray:
         """Robust correlations of all pairs of columns that involve a target column: the
         ``gkwls`` correlation of cellWise between target columns, and the Pearson correlation
-        over the observed cells of the target column for a predictor column."""
+        over the observed cells of the target column for a predictor column. Dropped columns
+        are left out."""
         d = U.shape[1]
         q_corr = chi2.ppf(self.chi2_quantile, 2)
         correlation = np.eye(d)
@@ -315,8 +370,9 @@ class DDC(OutlierMixin):
             if verbose and i % max(d // 10, 1) == 0:
                 print(f"Correlation: Processing column {i + 1} of {d} ({((i + 1) / d):.1%})")
             for j in range(i + 1, d):
-                if self.predictor_mask_[i] and self.predictor_mask_[j]:
-                    # not needed: predictor columns are not predicted
+                pair = [i, j]
+                if self.predictor_mask_[pair].all() or self._dropped_mask[pair].any():
+                    # not needed: predictor columns are not predicted, dropped ones not used
                     correlation[i, j] = correlation[j, i] = np.nan
                     continue
                 if self.predictor_mask_[i] or self.predictor_mask_[j]:
@@ -345,9 +401,11 @@ class DDC(OutlierMixin):
         """For each target column: the k columns with the highest absolute robust correlation
         (``kBestCorr``), their weights (absolute correlations below the minimum set to 0) and
         robust slopes (``compSlopes``). The column itself is then added as first neighbor with
-        weight and slope 1 (``includeSelf``). Predictor columns get no neighbors."""
+        weight and slope 1 (``includeSelf``). Predictor and dropped columns get no neighbors,
+        and dropped columns are no neighbors."""
         d = U.shape[1]
-        k = min(self.n_neighbors, d - 1)
+        kept = ~self._dropped_mask
+        k = min(self.n_neighbors, int(kept.sum()) - 1)
         min_correlations = self._min_correlations()
         q_regr = self._quantile_cutoff
         neighbors = np.zeros((d, k), dtype=int)
@@ -355,11 +413,11 @@ class DDC(OutlierMixin):
         weights = np.zeros((d, k))
         slopes = np.zeros((d, k))
         for i in range(d):
-            if self.predictor_mask_[i]:
+            if self.predictor_mask_[i] or self._dropped_mask[i]:
                 continue
             corrs = np.nan_to_num(self.robust_correlation_[:, i], nan=0.0)
             order = np.argsort(-np.abs(corrs), kind="stable")
-            order = order[order != i][:k]
+            order = order[(order != i) & kept[order]][:k]
             neighbors[i], correlations[i] = order, corrs[order]
             w = np.abs(corrs[order])
             thresholds = min_correlations[order]
@@ -367,7 +425,7 @@ class DDC(OutlierMixin):
             weights[i] = w
             for m in np.flatnonzero(w > 0):
                 slopes[i, m] = _slope_med_wls(U[:, order[m]], U[:, i], q_regr, self._prec_scale)
-        target = ~self.predictor_mask_
+        target = ~self.predictor_mask_ & kept
         self._connected = np.flatnonzero(target & (weights.sum(axis=1) > 0))
         self._standalone = np.flatnonzero(target & (weights.sum(axis=1) == 0))
         self.neighbors_ = np.column_stack([np.arange(d), neighbors])
@@ -401,14 +459,16 @@ class DDC(OutlierMixin):
 
     def _deshrink(self, raw: np.ndarray) -> np.ndarray:
         """Step 5: multiply the predictions of the connected columns by their deshrinkage
-        factors; then replace all missing predictions by 0."""
+        factors; then replace all missing predictions by 0 (nan in the dropped columns)."""
         predictions = raw.copy()
         predictions[:, self._connected] *= self.deshrinkage_[self._connected]
-        return np.where(np.isfinite(predictions), predictions, 0.0)
+        predictions = np.where(np.isfinite(predictions), predictions, 0.0)
+        predictions[:, self._dropped_mask] = np.nan
+        return predictions
 
     def _raw_residuals(self, Z: np.ndarray, predictions: np.ndarray) -> np.ndarray:
         """Standardized cells minus their predictions; Z itself for standalone columns and nan
-        for predictor columns."""
+        for predictor and dropped columns."""
         residuals = Z - predictions
         residuals[:, self._standalone] = Z[:, self._standalone]
         residuals[:, self.predictor_mask_] = np.nan
@@ -487,8 +547,8 @@ class DDC(OutlierMixin):
                 `predict`. Defaults to True.
 
         Returns:
-            pd.DataFrame: X with imputed cells (``Ximp`` in cellWise). Predictor columns are
-                returned unchanged.
+            pd.DataFrame: X with imputed cells (``Ximp`` in cellWise). Predictor columns and
+                dropped columns (see ``dropped_columns_``) are returned unchanged.
         """
         X = self._check_new_data(X, "Impute")
         flags, _, estimates = self._predict_cells(X)

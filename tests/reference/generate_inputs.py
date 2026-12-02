@@ -62,6 +62,19 @@ def contaminated(n: int, p: int, seed: int, missing: float = 0.03) -> np.ndarray
     return X
 
 
+def point_mass(seed: int = 0, n: int = 1000) -> list[np.ndarray]:
+    """A count column with many zeros (a point mass at 0) and two correlated normal columns,
+    for shares of zeros 0.45 and 0.55 (as in the reproducer of CellwiseDDML request 11). With
+    more than half of the values equal, the MAD of the count column is 0."""
+    rng = np.random.default_rng(seed)
+    data = []
+    for share in (0.45, 0.55):
+        x = np.where(rng.random(n) < share, 0.0, rng.gamma(2.0, 5.0, n)).round()
+        b = rng.normal(size=n)
+        data.append(np.column_stack([x, b, b + 0.3 * rng.normal(size=n)]))
+    return data
+
+
 def regression(n: int, seed: int) -> np.ndarray:
     """Linear regression data (y last) with cellwise outliers and missing values in the
     predictors and outliers in the response."""
@@ -80,6 +93,9 @@ def main():
     _write("ddc_small", contaminated(400, 8, seed=11))
     _write("ddc_neighbors", contaminated(120, 12, seed=12, missing=0.0))
     _write("cellmcd", contaminated(300, 5, seed=13))
+    below_half, above_half = point_mass()
+    _write("point_mass_045", below_half)
+    _write("point_mass_055", above_half)
     _write("cell_lts", regression(400, seed=14))
     _write("cell_lts_new", regression(100, seed=15))
 

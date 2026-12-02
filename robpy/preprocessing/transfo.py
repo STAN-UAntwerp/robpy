@@ -91,8 +91,14 @@ class RobustPowerTransformer(OneToOneFeatureMixin, TransformerMixin, BaseEstimat
 
         Args:
             x (np.ndarray): The data.
+
+        Raises:
+            ValueError: If the robust scale (MAD) of x is (almost) zero, i.e. more than half of
+                its values are equal. Lambda cannot be estimated then (cellWise::transfo stops
+                as well).
         """
         x = np.asarray(x, dtype=float)
+        self._check_scale(x)
         self._get_method(x)
         if not (len(self.lambda_range) == 2 and self.lambda_range[0] < 1 < self.lambda_range[1]):
             raise ValueError("lambda_range must be a pair (low, high) with low < 1 < high.")
@@ -684,6 +690,22 @@ class RobustPowerTransformer(OneToOneFeatureMixin, TransformerMixin, BaseEstimat
         lambda_est = minimize_scalar(obj_func, bounds=lambdarange, method="bounded").x
 
         return lambda_est
+
+    @staticmethod
+    def _check_scale(x: np.ndarray, prec_scale: float = 1e-12):
+        """Raise an error if the MAD of x is at most prec_scale (``precScale`` in cellWise):
+        the robust standardization in the estimation of lambda would divide by zero."""
+        finite = x[np.isfinite(x)]
+        if finite.size == 0 or median_abs_deviation(finite, scale="normal") > prec_scale:
+            return
+        values, counts = np.unique(finite, return_counts=True)
+        top = np.argmax(counts)
+        raise ValueError(
+            "The robust scale (MAD) of x is 0: more than half of the values are equal "
+            f"({counts[top] / finite.size:.1%} equal {values[top]:g}), so the power "
+            "transformation cannot be estimated robustly. Leave this variable untransformed, "
+            "or transform only its other values."
+        )
 
     def _get_method(self, x: np.ndarray):
         if self.method == "boxcox":

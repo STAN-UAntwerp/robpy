@@ -1,6 +1,10 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
 from robpy.preprocessing.transfo import RobustPowerTransformer
+
+DATA = Path(__file__).parents[1] / "reference" / "data"
 
 
 def test_fit_sets_object_attributes():
@@ -277,3 +281,20 @@ def test_rectified_transform_keeps_outliers_outlying():
     # then: the largest (+8 sd) outlier ends up further out
     assert classical.max() < 4
     assert rectified.max() > 6
+
+
+@pytest.mark.parametrize("method, shift", [("yeojohnson", 0.0), ("boxcox", 1.0), ("auto", 0.0)])
+def test_zero_robust_scale_raises_a_clear_error(method, shift):
+    # given: a count variable with 55.9% zeros, so its MAD is 0 (CellwiseDDML request 11)
+    x = np.loadtxt(DATA / "point_mass_055.csv", delimiter=",", skiprows=1)[:, 0]
+    # then
+    with pytest.raises(ValueError, match=r"more than half of the values are equal \(55.9% equal"):
+        RobustPowerTransformer(method=method).fit(x + shift)
+
+
+def test_point_mass_below_half_can_be_transformed():
+    # given: 42.5% zeros, a positive MAD; cellWise::transfo(type = "YJ") gives -0.1121555
+    x = np.loadtxt(DATA / "point_mass_045.csv", delimiter=",", skiprows=1)[:, 0]
+    # then
+    transformer = RobustPowerTransformer(method="yeojohnson").fit(x)
+    np.testing.assert_allclose(transformer.lambda_rew, -0.1121555, atol=1e-3)

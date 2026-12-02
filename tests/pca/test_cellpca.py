@@ -97,7 +97,7 @@ def test_scale_option_is_scale_equivariant(data):
 
 
 def test_zero_scale_column_raises_a_clear_error(data):
-    X = pd.DataFrame(data, columns=list("abcdefgh"))
+    X = pd.DataFrame(data.copy(), columns=list("abcdefgh"))
     X.iloc[:200, 3] = 0.0
     with pytest.raises(ValueError, match=r"Columns \['d'\] have a robust scale"):
         CellPCA(3).fit(X)
